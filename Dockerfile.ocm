@@ -1,5 +1,10 @@
 FROM cgr.dev/chainguard/wolfi-base@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd
 
+# wolfi-base runs as a non-root user by default, so `apk add` cannot write to
+# system paths (Permission denied). The previous alpine base ran as root; make
+# that explicit for the build step.
+USER root
+
 RUN --mount=type=bind,source=.,target=/src,rw \
     apk add --no-cache \
         bash \
