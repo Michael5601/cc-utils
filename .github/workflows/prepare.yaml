@@ -122,6 +122,15 @@ on:
         default: .ocm/release-notes
         description: |
           The relative path (from repository root) to the directory containing the release-notes docs.
+      release-tag-template:
+        required: false
+        type: string
+        default: '${version}'
+        description: |
+          The release-tag template (same semantics as `github-tag-template` input of `release`
+          workflow). Only used in `release` mode, to refuse releasing a version whose tag already
+          exists from a different base commit (i.e. the previous release was not recorded on the
+          source-branch). Must match `github-tag-template` if that is overwritten.
       github-environment:
         required: false
         default: ""
@@ -267,6 +276,11 @@ jobs:
           versionfile: ${{ inputs.versionfile }}
           version-operation: ${{ inputs.version-operation }}
           commit-kind: ${{ inputs.mode == 'release' && 'release' || 'build' }}
+      - uses: gardener/cc-utils/.github/actions/release-tag-check@master
+        if: ${{ inputs.mode == 'release' }}
+        with:
+          version: ${{ steps.version.outputs.version }}
+          tag-template: ${{ inputs.release-tag-template }}
       - uses: gardener/cc-utils/.github/actions/base-component-descriptor@master
         id: component-descriptor
         with:

@@ -304,6 +304,12 @@ runs:
         commit-digest: ${{ inputs.release-commit-digest }}
         after-import: rebase
     - uses: gardener/cc-utils/.github/actions/setup-git-identity@master
+    - name: check-release-tag
+      uses: gardener/cc-utils/.github/actions/release-tag-check@master
+      with:
+        version: ${{ steps.release-tag.outputs.version }}
+        tag-template: ${{ steps.release-tag.outputs.tag-name }}
+        base-commit: HEAD~1
     # A retry must keep the already-published signed digest. Reject a conflicting/unsigned tag
     # before changing refs, signing another commit, or publishing/overwriting the descriptor.
     - name: reuse-existing-release-commit

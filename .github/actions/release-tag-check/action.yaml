@@ -1,0 +1,42 @@
+name: release-tag-check
+description: |
+  Fails if the release-tag for the given version already exists, but was released from a different
+  base commit. This means a previous release was tagged, but its release- and bump-commits never
+  reached the source-branch (e.g. because pushing to it was rejected). Releasing again would compute
+  the same version and fail late, when pushing the tag.
+
+  A tag released from the same base commit is accepted (retry), matching the
+  `reuse-existing-release-commit` retry-path of the `release` action.
+
+  If a pull request recording the previous release exists (head-branch `record-release/<tag>`), it
+  is linked in the error message.
+
+inputs:
+  version:
+    required: true
+    description: the version to be released
+  tag-template:
+    required: false
+    default: '${version}'
+    description: |
+      the release-tag template (same semantics as `github-tag-template` input of `release` action).
+  base-commit:
+    required: false
+    default: ''
+    description: |
+      the commit(ish) the release-commit is based on. Defaults to `github.sha`.
+
+runs:
+  using: composite
+  steps:
+    - name: check-release-tag
+      shell: bash
+      env:
+        BASE_COMMIT: ${{ inputs.base-commit || github.sha }}
+      run: |
+        set -euo pipefail
+        version='${{ inputs.version }}'
+        tag_name="${{ inputs.tag-template }}"
+        python3 "${GITHUB_ACTION_PATH}/release_tag_check.py" \
+          --tag-ref "refs/tags/${tag_name}" \
+          --base-commit "${BASE_COMMIT}"
