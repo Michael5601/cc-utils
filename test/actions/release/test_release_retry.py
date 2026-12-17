@@ -340,3 +340,62 @@ def test_unacceptable_tag_fails_before_descriptor_overwrite(release, mismatch):
     assert git(release.repo, 'rev-parse', 'HEAD') == release.unsigned
     assert git(release.remote, 'rev-parse', TAG) == tag_object
     assert not git(release.remote, 'for-each-ref', 'refs/heads/release-signing/')
+
+
+def pinned_release(state):
+    '''
+    model the release-cc-utils flow: the release-commit is signed upstream (pre-signed digest), a
+    pin-chain is built on top of it, and the release tag points at the pin-tip
+    (release-tag-commitish) rather than at the release-commit
+    '''
+    signed = make_commit(state)
+    pin_tip = git(state.repo, 'commit-tree', state.tree, '-p', signed, '-S', '-m', 'pin')
+    git(state.repo, 'push', '-q', 'origin', f'{signed}:refs/heads/signed', f'{pin_tip}:refs/pin')
+    return signed, pin_tip
+
+
+def pinned_run(state, signed, pin_tip, *, pre_signed=True):
+    run = ReleaseRun(state)
+    run.inputs['release-tag-commitish'] = pin_tip
+    if pre_signed:
+        run.inputs['pre-signed-release-commit-digest'] = signed
+    return run.run()
+
+
+def test_pinned_release_then_retry_keeps_tag_at_pin_tip(release):
+    signed, pin_tip = pinned_release(release)
+    first = pinned_run(release, signed, pin_tip)
+    assert first.failed_step is None, first.error
+    assert git(release.remote, 'rev-parse', TAG) == pin_tip
+
+    # Emulate a re-run of the failed release job: tag already points at the pin-tip.
+    git(release.repo, 'reset', '--hard', release.unsigned)
+    retry = pinned_run(release, signed, pin_tip)
+    assert retry.failed_step is None, retry.error
+    assert release.sign_calls == 0
+    assert retry.outputs['existing-release-commit'] == {'digest': '', 'tag-oid': pin_tip}
+    assert retry.digest == retry.descriptor_commit == signed
+    assert git(release.repo, 'rev-parse', 'HEAD') == signed
+    assert git(release.remote, 'rev-parse', TAG) == pin_tip
+    # release-commit identity / signature is not checked against the tag in this mode
+    assert release.requests == []
+
+
+def test_pinned_retry_rejects_tag_not_at_pin_tip(release):
+    signed, pin_tip = pinned_release(release)
+    publish_tag(release, signed)
+    run = pinned_run(release, signed, pin_tip)
+    assert run.failed_step == 'reuse-existing-release-commit', run.error
+    assert 'release-tag-commitish' in run.error
+    assert run.published is None
+    assert git(release.remote, 'rev-parse', TAG) == signed
+
+
+def test_pinned_retry_without_pre_signed_digest_fails_before_signing(release):
+    signed, pin_tip = pinned_release(release)
+    publish_tag(release, pin_tip)
+    run = pinned_run(release, signed, pin_tip, pre_signed=False)
+    assert run.failed_step == 'resolve-reuse-digest', run.error
+    assert release.sign_calls == 0
+    assert run.published is None
+    assert git(release.remote, 'rev-parse', TAG) == pin_tip

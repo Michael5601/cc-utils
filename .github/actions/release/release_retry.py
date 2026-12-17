@@ -5,6 +5,10 @@
 '''
 Resolve a published release tag without changing refs, and reuse it only if its commit
 matches the imported release and GitHub considers its signature valid.
+
+If the release tag was pointed at a different commit (`release-tag-commitish`, e.g. the tip of a
+pin-chain), the tag does not carry the release-commit. In that case, the tag is only accepted if
+it points exactly at the given commitish, and no release-commit digest is derived from it.
 '''
 
 import argparse
@@ -32,18 +36,13 @@ def commit_identity(oid: str) -> tuple[str, list[str]]:
     return tree, parents
 
 
-def existing_release_commit(
-    tag_ref: str,
-    repository: str,
-    token: str,
-    api_url: str,
-) -> str | None:
+def published_tag_commit(tag_ref: str) -> str | None:
+    '''
+    returns the commit the remote tag points at (peeled), or None if the tag does not exist
+    '''
     if not tag_ref.startswith('refs/tags/'):
         raise ValueError(f'not a tag ref: {tag_ref!r}')
     git('check-ref-format', tag_ref)
-    intended_tree, intended_parents = commit_identity('HEAD')
-    if len(intended_parents) != 1:
-        raise ValueError('expected the imported release to have exactly one parent')
 
     remote = git('ls-remote', '--exit-code', '--refs', 'origin', tag_ref, check=False)
     if remote.returncode == 2:
@@ -61,7 +60,42 @@ def existing_release_commit(
     # Fetch the observed object, not a mutable ref or a local tag with the same name.
     # No refspec destination and no auto-following tags: existing refs remain untouched.
     git('fetch', '--no-tags', '--no-write-fetch-head', 'origin', tag_oid)
-    oid = git('rev-parse', '--verify', f'{tag_oid}^{{commit}}').stdout.strip()
+    return git('rev-parse', '--verify', f'{tag_oid}^{{commit}}').stdout.strip()
+
+
+def existing_tag_commitish(
+    tag_ref: str,
+    tag_commitish: str,
+) -> str | None:
+    '''
+    returns the published tag's commit if it matches `tag_commitish`, None if the tag does not
+    exist. The tag does not carry the release-commit in this case (hence no identity check).
+    '''
+    if not (oid := published_tag_commit(tag_ref)):
+        return None
+    # resolve the same way `push tag-ref` does: the commitish may live only on the remote
+    git('fetch', '--no-tags', 'origin', tag_commitish)
+    expected = git('rev-parse', '--verify', 'FETCH_HEAD^{commit}').stdout.strip()
+    if oid != expected:
+        raise ValueError(
+            f'published release {tag_ref} ({oid}) does not match the intended '
+            f'release-tag-commitish {tag_commitish!r} ({expected})'
+        )
+    return oid
+
+
+def existing_release_commit(
+    tag_ref: str,
+    repository: str,
+    token: str,
+    api_url: str,
+) -> str | None:
+    intended_tree, intended_parents = commit_identity('HEAD')
+    if len(intended_parents) != 1:
+        raise ValueError('expected the imported release to have exactly one parent')
+
+    if not (oid := published_tag_commit(tag_ref)):
+        return None
     tree, parents = commit_identity(oid)
     if tree != intended_tree or parents != intended_parents:
         raise ValueError(
@@ -95,17 +129,28 @@ def existing_release_commit(
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tag-ref', required=True)
+    parser.add_argument('--tag-commitish', default='')
     parsed = parser.parse_args()
-    oid = existing_release_commit(
-        tag_ref=parsed.tag_ref,
-        repository=os.environ['GITHUB_REPOSITORY'],
-        token=os.environ['GITHUB_TOKEN'],
-        api_url=os.environ.get('GITHUB_API_URL', 'https://api.github.com'),
-    )
+    if parsed.tag_commitish:
+        tag_oid = existing_tag_commitish(
+            tag_ref=parsed.tag_ref,
+            tag_commitish=parsed.tag_commitish,
+        )
+        digest = None # release-commit is not reachable via tag in this mode
+    else:
+        tag_oid = digest = existing_release_commit(
+            tag_ref=parsed.tag_ref,
+            repository=os.environ['GITHUB_REPOSITORY'],
+            token=os.environ['GITHUB_TOKEN'],
+            api_url=os.environ.get('GITHUB_API_URL', 'https://api.github.com'),
+        )
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-        output.write(f'digest={oid or ""}\n')
-    if oid:
-        print(f'reusing verified release commit {oid} from {parsed.tag_ref}')
+        output.write(f'digest={digest or ""}\n')
+        output.write(f'tag-oid={tag_oid or ""}\n')
+    if digest:
+        print(f'reusing verified release commit {digest} from {parsed.tag_ref}')
+    elif tag_oid:
+        print(f'{parsed.tag_ref} already points at release-tag-commitish ({tag_oid})')
 
 
 if __name__ == '__main__':

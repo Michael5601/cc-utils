@@ -306,15 +306,20 @@ runs:
     - uses: gardener/cc-utils/.github/actions/setup-git-identity@master
     # A retry must keep the already-published signed digest. Reject a conflicting/unsigned tag
     # before changing refs, signing another commit, or publishing/overwriting the descriptor.
+    # With release-tag-commitish, the tag points at that commitish (not the release-commit), so it
+    # is only checked to match it (output `tag-oid`), and no release-commit `digest` is derived.
     - name: reuse-existing-release-commit
       id: existing-release-commit
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.git-push-token || inputs.github-token }}
         TAG_REF: ${{ steps.release-tag.outputs.tag-ref }}
+        TAG_COMMITISH: ${{ inputs.release-tag-commitish }}
       run: |
         set -euo pipefail
-        python3 "${GITHUB_ACTION_PATH}/release_retry.py" --tag-ref "${TAG_REF}"
+        python3 "${GITHUB_ACTION_PATH}/release_retry.py" \
+          --tag-ref "${TAG_REF}" \
+          --tag-commitish "${TAG_COMMITISH}"
     # A pre-signed digest (upstream sign-job) or a reused verified tag (retry-path) both mean "already
     # signed". Combine into one reuse-digest that gates signing below; empty => sign here (as before).
     - name: resolve-reuse-digest
@@ -323,9 +328,18 @@ runs:
       env:
         PRE_SIGNED: ${{ inputs.pre-signed-release-commit-digest }}
         REUSED: ${{ steps.existing-release-commit.outputs.digest }}
+        TAG_OID: ${{ steps.existing-release-commit.outputs.tag-oid }}
       run: |
         set -euo pipefail
-        echo "digest=${PRE_SIGNED:-${REUSED}}" >> "${GITHUB_OUTPUT}"
+        digest="${PRE_SIGNED:-${REUSED}}"
+        if [ -n "${TAG_OID}" ] && [ -z "${digest}" ]; then
+          # only reachable with release-tag-commitish: signing again would yield a release-commit
+          # differing from the one the published tag (e.g. a pin-chain) was built upon
+          echo '::error::release tag already exists (pointing at release-tag-commitish), but the' \
+            'release-commit digest cannot be recovered from it. Pass pre-signed-release-commit-digest.'
+          exit 1
+        fi
+        echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
     # The imported release-commit is authored locally, hence unsigned. Re-create it server-side via
     # createCommitOnBranch so it is "Verified". After import, HEAD is the release-commit, HEAD~1 its
     # parent.
@@ -615,7 +629,7 @@ runs:
 
     - name: push tag-ref
       # In particular, do not replace an existing annotated tag with its peeled commit.
-      if: ${{ steps.existing-release-commit.outputs.digest == '' }}
+      if: ${{ steps.existing-release-commit.outputs.tag-oid == '' }}
       shell: bash
       env:
         TAG_COMMITISH: ${{ inputs.release-tag-commitish }}
